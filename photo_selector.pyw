@@ -4,6 +4,7 @@ Both folders can be changed on the Settings tab.
 The destination folder is the only record of what is selected, so selections
 survive restarts and always match what is really on disk.
 """
+import bisect
 import ctypes
 import json
 import os
@@ -244,7 +245,9 @@ class App:
         self.bold = ("Segoe UI Semibold", -self.px(15))
         self.small = ("Segoe UI", -self.px(12))
         self._measure = tkfont.Font(font=self.font)
-        self.index = 0
+        self.index = 0             # position on the Selection and All photos tabs
+        self.review_index = 0      # position on the Selected tab, kept separately
+        self._delete_held = False
         self.tab = "select"
         self.shown = None          # name of the photo currently on screen
         self.views = LRU(5)        # screen-sized photos: current and neighbours
@@ -277,22 +280,23 @@ class App:
         width = min(px(1200), root.winfo_screenwidth() - px(80))
         height = min(px(800), root.winfo_screenheight() - px(120))
         root.geometry(f"{width}x{height}")
-        root.minsize(min(px(940), width), px(480))
+        root.minsize(min(px(1060), width), px(480))
 
         bar = tk.Frame(root, bg=SURFACE, height=px(64))
         bar.pack(fill="x")
         bar.pack_propagate(False)
         self.tab_buttons = {}
         for key, label in (("select", "Selection"), ("grid", "All photos"),
-                           ("settings", "Settings")):
-            button = Button(bar, px(108), px(38), self.bold,
+                           ("review", "Selected"), ("settings", "Settings")):
+            button = Button(bar, px(102), px(38), self.bold,
                             lambda k=key: self.show_tab(k), SURFACE)
             button.pack(side="left", padx=(px(12) if key == "select" else px(4), 0))
             self.tab_buttons[key] = (button, label)
         self.select_button = Button(bar, px(132), px(40), self.bold, self.select_current, SURFACE)
         self.remove_button = Button(bar, px(108), px(40), self.bold, self.remove_current, SURFACE)
-        self.count_badge = Button(bar, px(150), px(40), self.bold, lambda: None, SURFACE)
-        self.info = tk.Label(bar, bg=SURFACE, fg=MUTED, font=self.font)
+        self.count_badge = Button(bar, px(160), px(40), self.bold,
+                                  lambda: self.show_tab("review"), SURFACE)
+        self.info = tk.Label(bar, bg=SURFACE, fg=MUTED, font=self.font, anchor="w")
         self.info.pack(side="left", padx=px(20))
 
         self.body = tk.Frame(root, bg=BG)
@@ -329,12 +333,13 @@ class App:
                 ("<Right>", lambda: self.step(1)),
                 ("<Up>", lambda: self.step_row(-1)),
                 ("<Down>", lambda: self.step_row(1)),
-                ("<Home>", lambda: self.go(0)),
-                ("<End>", lambda: self.go(sys.maxsize)),
+                ("<Home>", lambda: self.jump(0)),
+                ("<End>", lambda: self.jump(sys.maxsize)),
                 ("<space>", self.select_current),
                 ("<Return>", self.enter),
-                ("<Delete>", self.remove_current)):
+                ("<Delete>", self._delete_key)):
             root.bind(key, lambda e, a=action: a())
+        root.bind("<KeyRelease-Delete>", lambda e: setattr(self, "_delete_held", False))
         root.bind("<FocusIn>", self._focused)
 
     def _build_settings(self):
@@ -432,13 +437,34 @@ class App:
     # ---- navigation
     @property
     def name(self):
-        return self.lib.names[self.index] if self.lib and self.lib.names else None
+        if not self.lib or not self.lib.names:
+            return None
+        index = self._current()
+        return None if index is None else self.lib.names[index]
+
+    def _playlist(self):
+        """Indexes of the photos the viewer steps through."""
+        if self.tab == "review":
+            return [i for i, n in enumerate(self.lib.names) if self.lib.is_selected(n)]
+        return range(len(self.lib.names))
+
+    def _current(self, playlist=None):
+        """Index of the photo to show, or None if there is nothing to show."""
+        if self.tab != "review":
+            return self.index if self.lib.names else None
+        playlist = self._playlist() if playlist is None else playlist
+        if not playlist:
+            return None
+        # After a removal this lands on the next selected photo, else the last one.
+        return playlist[min(bisect.bisect_left(playlist, self.review_index), len(playlist) - 1)]
 
     def show_tab(self, tab):
         if not self.lib:
             tab = "settings"
         entering = tab != self.tab
         self.tab = tab
+        if tab == "review" and entering:
+            self.review_index = self.index
         for key, (button, label) in self.tab_buttons.items():
             active = key == tab
             button.set(label, RAISED if active else SURFACE, RAISED,
@@ -447,13 +473,17 @@ class App:
                       self.select_button, self.remove_button, self.count_badge):
             frame.pack_forget()
         self.root.focus_set()
-        if tab == "select":
-            self.select_button.pack(side="right", padx=(0, self.px(16)))
-            self.remove_button.pack(side="right", padx=(0, self.px(10)))
+        # Packed before the info text, so a narrow window trims the text, not the buttons.
+        if tab in ("select", "review"):
+            if tab == "select":
+                self.select_button.pack(side="right", padx=(0, self.px(16)), before=self.info)
+                self.remove_button.pack(side="right", padx=(0, self.px(10)), before=self.info)
+            else:
+                self.remove_button.pack(side="right", padx=(0, self.px(16)), before=self.info)
             self.viewer.pack(fill="both", expand=True)
             self.loader.request("thumb", [])
         elif tab == "grid":
-            self.count_badge.pack(side="right", padx=(0, self.px(16)))
+            self.count_badge.pack(side="right", padx=(0, self.px(16)), before=self.info)
             self.grid_frame.pack(fill="both", expand=True)
         else:
             self.settings_frame.pack(fill="both", expand=True)
@@ -476,8 +506,23 @@ class App:
             self._reveal()
         self.redraw()
 
+    def jump(self, position):
+        """Go to a position within the photos being stepped through."""
+        if self.tab != "review":
+            self.go(position)
+            return
+        playlist = self._playlist()
+        if playlist:
+            self.review_index = playlist[max(0, min(position, len(playlist) - 1))]
+            self.redraw()
+
     def step(self, amount):
-        self.go(self.index + amount)
+        if self.tab != "review":
+            self.go(self.index + amount)
+            return
+        playlist = self._playlist()
+        if playlist:
+            self.jump(playlist.index(self._current(playlist)) + amount)
 
     def step_row(self, direction):
         if self.tab == "grid":
@@ -497,8 +542,16 @@ class App:
         if not self.lib.is_selected(self.name):
             self._change(self.lib.select, self.name)
 
+    def _delete_key(self):
+        # On the Selected tab the next photo slides in, so a held key must not repeat.
+        if self.tab != "review" or not self._delete_held:
+            self._delete_held = True
+            self.remove_current()
+
     def remove_current(self):
-        if self.tab == "select" and self.name and self.lib.is_selected(self.name):
+        if self.tab == "review" and self.shown != self.name:
+            return
+        if self.tab in ("select", "review") and self.name and self.lib.is_selected(self.name):
             self._change(self.lib.remove, self.name)
 
     def _change(self, action, name):
@@ -529,16 +582,28 @@ class App:
             position = f"{self.index + 1} of {total}   ·   {self.name}   ·   " if total else ""
             self.info.configure(text=f"{position}{chosen} selected")
             self._draw_viewer()
+        elif self.tab == "review":
+            playlist = self._playlist()
+            self.info.configure(
+                text=f"{playlist.index(self._current(playlist)) + 1} of {chosen}   ·   {self.name}"
+                if playlist else "")
+            self._draw_viewer()
         else:
             self.info.configure(text=f"{total} photos")
-            self.count_badge.set(f"✓  {chosen} selected", GREEN if chosen else GREY, enabled=False)
+            self.count_badge.set(f"✓  {chosen} selected  ›" if chosen else "0 selected",
+                                 GREEN if chosen else GREY, "#27b866", enabled=bool(chosen))
             self._draw_grid()
         self._poll()
 
     def _draw_buttons(self):
         ready = bool(self.name) and self.shown == self.name
         selected = bool(self.name) and self.lib.is_selected(self.name)
-        if selected:
+        if self.tab == "review":
+            if ready:
+                self.remove_button.set("Remove", RED, RED_HOVER)
+            else:
+                self.remove_button.set("Remove", RED_OFF, fg=RED_OFF_TEXT, enabled=False)
+        elif selected:
             self.select_button.set("✓  Selected", GREEN, enabled=False)
             self.remove_button.set("Remove", RED, RED_HOVER)
         else:
@@ -555,12 +620,19 @@ class App:
         width, height = canvas.winfo_width(), canvas.winfo_height()
         canvas.delete("all")
         self.shown = None
-        if not self.lib.names:
+        playlist = self._playlist()
+        if not playlist:
+            message = (f"No photos found in\n{self.lib.source}" if not self.lib.names
+                       else "No selected photos to show")
             canvas.create_text(width // 2, height // 2, fill=MUTED, font=self.bold,
-                               text=f"No photos found in\n{self.lib.source}", justify="center")
+                               text=message, justify="center")
             self._draw_buttons()
             return
-        job = self._view_job(self.index)
+        index = self._current(playlist)
+        position = playlist.index(index)
+        if self.tab == "review":
+            self.review_index = index
+        job = self._view_job(index)
         if job in self.views:
             self.views.move_to_end(job)
             photo = self.views[job]
@@ -572,12 +644,12 @@ class App:
             self.shown = self.name
         else:
             canvas.create_text(width // 2, height // 2, text="Loading…", fill=MUTED, font=self.font)
-        wanted = [self._view_job(i) for i in (self.index, self.index + 1, self.index - 1)
-                  if 0 <= i < len(self.lib.names)]
+        wanted = [self._view_job(playlist[i]) for i in (position, position + 1, position - 1)
+                  if 0 <= i < len(playlist)]
         self.loader.request("view", [j for j in wanted if j not in self.views])
         for button, x, text, enabled in (
-                (self.prev_button, self.px(36), "‹", self.index > 0),
-                (self.next_button, width - self.px(36), "›", self.index < len(self.lib.names) - 1)):
+                (self.prev_button, self.px(36), "‹", position > 0),
+                (self.next_button, width - self.px(36), "›", position < len(playlist) - 1)):
             button.set(text, SURFACE, RAISED, TEXT if enabled else GREY, enabled)
             canvas.create_window(x, height // 2, window=button)
         self._draw_buttons()
@@ -697,11 +769,11 @@ class App:
             photo = ImageTk.PhotoImage(image) if image else None
             if kind == "view":
                 self.views.put(job, photo)
-                view_arrived |= bool(self.name) and job == self._view_job(self.index)
+                view_arrived |= bool(self.name) and job == self._view_job(self._current())
             else:
                 self.thumbs.put(job, photo)
                 thumb_arrived = True
-        if view_arrived and self.tab == "select" and self.shown != self.name:
+        if view_arrived and self.tab in ("select", "review") and self.shown != self.name:
             self._draw_viewer()
         if thumb_arrived and self.tab == "grid":
             self._draw_grid()
