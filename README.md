@@ -5,7 +5,7 @@ A small, fast, dark-mode desktop app for going through a folder of photos and pi
 ## Features
 
 - **Selection tab:** view one photo at a time and move with the arrow keys or on-screen arrows. **Select** (blue) copies the photo and turns into **Selected** (green). **Remove** (red) deletes that copy.
-- **All photos tab:** a thumbnail grid with each file name and its Selected / Not selected status. Click a thumbnail to open it.
+- **All photos tab:** a thumbnail grid with each file name and its Selected / Not selected status. Click a thumbnail to open it. The total number of selected photos is shown at the top right.
 - **Settings tab:** choose the photo folder and the selected photos folder. The choice is remembered.
 - `selected_images.txt` in the selected photos folder lists the names of the images there and is kept up to date.
 - Selections are read from the selected photos folder, so they are still shown after restarting the app.

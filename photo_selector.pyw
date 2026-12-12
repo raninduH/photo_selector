@@ -291,6 +291,7 @@ class App:
             self.tab_buttons[key] = (button, label)
         self.select_button = Button(bar, px(132), px(40), self.bold, self.select_current, SURFACE)
         self.remove_button = Button(bar, px(108), px(40), self.bold, self.remove_current, SURFACE)
+        self.count_badge = Button(bar, px(150), px(40), self.bold, lambda: None, SURFACE)
         self.info = tk.Label(bar, bg=SURFACE, fg=MUTED, font=self.font)
         self.info.pack(side="left", padx=px(20))
 
@@ -443,7 +444,7 @@ class App:
             button.set(label, RAISED if active else SURFACE, RAISED,
                        TEXT if active else MUTED)
         for frame in (self.viewer, self.grid_frame, self.settings_frame,
-                      self.select_button, self.remove_button):
+                      self.select_button, self.remove_button, self.count_badge):
             frame.pack_forget()
         self.root.focus_set()
         if tab == "select":
@@ -452,6 +453,7 @@ class App:
             self.viewer.pack(fill="both", expand=True)
             self.loader.request("thumb", [])
         elif tab == "grid":
+            self.count_badge.pack(side="right", padx=(0, self.px(16)))
             self.grid_frame.pack(fill="both", expand=True)
         else:
             self.settings_frame.pack(fill="both", expand=True)
@@ -528,7 +530,8 @@ class App:
             self.info.configure(text=f"{position}{chosen} selected")
             self._draw_viewer()
         else:
-            self.info.configure(text=f"{total} photos   ·   {chosen} selected")
+            self.info.configure(text=f"{total} photos")
+            self.count_badge.set(f"✓  {chosen} selected", GREEN if chosen else GREY, enabled=False)
             self._draw_grid()
         self._poll()
 
