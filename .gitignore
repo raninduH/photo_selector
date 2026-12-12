@@ -1,0 +1,24 @@
+# Local folder choices saved by the app
+settings.json
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Never commit photos or selection output
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.gif
+*.webp
+*.tif
+*.tiff
+selected_photos/
+selected_images.txt
+
+# OS files
+Thumbs.db
+desktop.ini
